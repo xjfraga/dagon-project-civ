@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -19,6 +21,7 @@ class ProjectCivAcceptance(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.db_path = self.base / "civ.sqlite3"
         self.icons = DesktopIconObserver()
+        self.icons.poll_real_moves = lambda: {"available": False, "moved": []}
 
     def open_store(self):
         store = CivStore(self.db_path)
@@ -57,12 +60,13 @@ class ProjectCivAcceptance(unittest.TestCase):
         self.assertEqual(snap["prompt"]["milestone"], 20)
 
         # Click Cancel -> stays at 0% and repeated rescans DO NOT re-ask on same files!
-        store.respond_prompt("cancel", 20)
+        with patch("server.time.time", return_value=time.time() - 86400):
+            store.respond_prompt("cancel", 20)
         snap = store.snapshot(self.icons, force_scan=True)
         self.assertEqual(snap["active_project"]["progress"], 0)
         self.assertIsNone(snap["prompt"])
 
-        # Add another real batch -> asks 20% again -> Confirm evolves to 20%!
+        # The next day a new batch can prompt again. Same-day suppression is in test_progress.
         (proj_a / "app.js").write_text("console.log('app');", encoding="utf-8")
         (proj_a / "style.css").write_text("body { margin: 0; }", encoding="utf-8")
         snap = store.snapshot(self.icons, force_scan=True)

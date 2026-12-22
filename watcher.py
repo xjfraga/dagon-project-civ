@@ -4,9 +4,8 @@ Strictly metadata-only: never modifies, deletes, or reads the contents of user p
 Skips empty files, dependency trees, caches, and build artifacts so noise never triggers fake progress.
 """
 
-import hashlib
-import json
 import os
+import stat
 from pathlib import Path
 
 MILESTONES = (0, 20, 40, 60, 80, 100)
@@ -37,7 +36,7 @@ IGNORED_NAMES = {
     "pnpm-lock.yaml", "poetry.lock", "cargo.lock",
 }
 
-# Minimum new/changed non-empty valid files required to ask the user about advancing to the next milestone
+# Minimum net increase of non-empty valid files required to ask the user about advancing to the next milestone
 MIN_CHANGES_TO_ASK = 2
 
 
@@ -49,84 +48,41 @@ def next_milestone(progress: int):
 
 
 def scan_project_dir(root_path: str) -> dict:
-    """Scan a project directory read-only, collecting only relative paths, byte sizes, and mtime_ns."""
+    """Count regular files without opening them or following links out of the project."""
+    result = dict(exists=False, valid_files=0, total_bytes=0, ignored_skipped=0, empty_skipped=0)
     root = Path(root_path)
-    if not root.exists() or not root.is_dir():
-        return {
-            "exists": False,
-            "valid_files": 0,
-            "total_bytes": 0,
-            "ignored_skipped": 0,
-            "empty_skipped": 0,
-            "files": {},
-            "fingerprint": "missing",
-        }
-
-    files = {}
-    total_bytes = 0
-    ignored_skipped = 0
-    empty_skipped = 0
-    max_files = 4000
-
-    for dirpath, dirnames, filenames in os.walk(root):
-        # Prune ignored directories in-place so we never descend into node_modules/.git
-        kept = []
-        for d in dirnames:
-            if d.lower() in IGNORED_DIRS or d.startswith("."):
-                ignored_skipped += 1
-            else:
-                kept.append(d)
-        dirnames[:] = kept
-
-        for fname in filenames:
-            lower = fname.lower()
-            ext = Path(fname).suffix.lower()
-            if lower in IGNORED_NAMES or ext in IGNORED_EXTS or fname.startswith("~$"):
-                ignored_skipped += 1
-                continue
-            full = Path(dirpath) / fname
-            try:
-                st = full.stat()
-            except OSError:
-                continue
-            if st.st_size <= 0:
-                empty_skipped += 1
-                continue
-            rel = str(full.relative_to(root)).replace("\\", "/")
-            files[rel] = [st.st_size, st.st_mtime_ns]
-            total_bytes += st.st_size
-            if len(files) >= max_files:
-                break
-        if len(files) >= max_files:
-            break
-
-    digest = hashlib.sha256(
-        json.dumps(sorted(files.items()), separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
-
-    return {
-        "exists": True,
-        "valid_files": len(files),
-        "total_bytes": total_bytes,
-        "ignored_skipped": ignored_skipped,
-        "empty_skipped": empty_skipped,
-        "files": files,
-        "fingerprint": digest,
-    }
-
-
-def diff_snapshots(prev_files: dict, curr_files: dict) -> dict:
-    """Compare previous and current valid-file snapshots without ever penalizing deletions."""
-    added = []
-    modified = []
-    for rel, meta in curr_files.items():
-        if rel not in prev_files:
-            added.append(rel)
-        elif prev_files[rel] != meta:
-            modified.append(rel)
-    return {
-        "added": len(added),
-        "modified": len(modified),
-        "changed_total": len(added) + len(modified),
-        "sample_names": (added + modified)[:4],
-    }
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                if folder == root:
+                    result["exists"] = True
+                for entry in entries:
+                    name = entry.name.lower()
+                    if name.startswith((".", "~$")) or name in IGNORED_NAMES:
+                        result["ignored_skipped"] += 1
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        result["ignored_skipped"] += 1
+                        continue
+                    # Skip junctions as well as symlinks on Windows.
+                    if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        result["ignored_skipped"] += 1
+                    elif stat.S_ISDIR(st.st_mode):
+                        if name in IGNORED_DIRS:
+                            result["ignored_skipped"] += 1
+                        else:
+                            pending.append(Path(entry.path))
+                    elif not stat.S_ISREG(st.st_mode) or os.path.splitext(name)[1] in IGNORED_EXTS:
+                        result["ignored_skipped"] += 1
+                    elif st.st_size == 0:
+                        result["empty_skipped"] += 1
+                    else:
+                        result["valid_files"] += 1
+                        result["total_bytes"] += st.st_size
+        except OSError:
+            result["ignored_skipped"] += 1
+    return result
