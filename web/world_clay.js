@@ -183,8 +183,12 @@ export class ClayCivWorld {
       this.say(2, "「快点确定，我们要盖新房子啦！」", 4.5);
       this.reportStatus("进度询问", `检测到项目文件明显增加，三人跑来问你进度是否达到 ${milestone}%`);
     } else if (!this.promptActive && was && this.huntPhase === "ask") {
-      this.huntPhase = "roam";
+      // The hunting loop has no transition out of "roam". Resume the current hunt.
+      this.say(0, "", 0);
+      this.say(2, "", 0);
+      this.huntPhase = "stalk";
       this.phaseTimer = 0;
+      this.reportStatus("继续围猎", "三人回到营地，继续寻找猎物");
     }
   }
 
