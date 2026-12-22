@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#1a1714">
+  <title>达贡族·项目文明</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<div class="app-shell" id="shell" data-preview="false">
+  <section class="stage-wrap" id="stage" data-render="claymation-2d" aria-label="达贡族 3D 软陶项目文明舞台">
+    <canvas id="clay-canvas" aria-label="三人软陶文明实时互动世界"></canvas>
+
+    <!-- Slim translucent top bar -->
+    <header class="hud-top">
+      <div class="proj-pill">
+        <span class="clay-dot" aria-hidden="true"></span>
+        <div class="proj-meta">
+          <strong id="project-name">未绑定项目</strong>
+          <span id="era-label">0% · 原始露宿</span>
+        </div>
+        <button id="btn-bind" type="button" title="绑定或切换项目目录（只读监听）">绑定目录</button>
+      </div>
+
+      <div class="top-tools">
+        <span id="scan-badge" class="scan-badge" title="只读监听有效文件数（已自动跳过依赖/缓存/空文件）">有效文件 0</span>
+        <button id="btn-wiggle-tip" type="button" title="在画面里直接拖住桌面图标猎物移开或左右晃，逗三个小人找猎物！">逗猎提示</button>
+        <button id="btn-drawer" type="button" aria-expanded="false" aria-controls="drawer">项目库</button>
+      </div>
+    </header>
+
+    <!-- Preview mode ribbon (only shown while previewing future eras!) -->
+    <div class="preview-ribbon" id="preview-ribbon" hidden>
+      <span id="preview-text">正在预览 100% · 现代社会（未改动项目真实进度）</span>
+      <div class="preview-actions">
+        <button id="btn-apply-preview" type="button" class="cta-gold">应用为项目进度</button>
+        <button id="btn-exit-preview" type="button">退出预览</button>
+      </div>
+    </div>
+
+    <!-- Proactive evolution question bubble (appears when valid files grow!) -->
+    <div class="evolve-prompt" id="evolve-prompt" role="dialog" aria-live="polite" hidden>
+      <div class="prompt-head">
+        <span class="prompt-tag">进度询问</span>
+        <strong id="prompt-title">项目进度有没有达到 20%？</strong>
+      </div>
+      <p id="prompt-desc"></p>
+      <div class="prompt-actions">
+        <button id="btn-prompt-confirm" type="button" class="cta-gold">确定，进化！</button>
+        <button id="btn-prompt-cancel" type="button">还没到（取消）</button>
+      </div>
+    </div>
+
+    <!-- Bottom subtitle + 6-stage interactive progress bar (0/20/40/60/80/100%) -->
+    <footer class="hud-bottom">
+      <div class="subtitle-row">
+        <span id="activity-tag" class="activity-tag">巡营打猎</span>
+        <p id="subtitle-text">三个软陶小人正在营地里追逐桌面图标猎物……</p>
+      </div>
+
+      <div class="progress-dock" aria-label="文明进化进度条">
+        <div class="milestone-track" id="milestone-track" role="group" aria-label="0到100%文明阶段">
+          <button type="button" class="ms-btn" data-ms="0"><span>0%</span><small>原始</small></button>
+          <button type="button" class="ms-btn" data-ms="20"><span>20%</span><small>石器</small></button>
+          <button type="button" class="ms-btn" data-ms="40"><span>40%</span><small>农耕</small></button>
+          <button type="button" class="ms-btn" data-ms="60"><span>60%</span><small>城镇</small></button>
+          <button type="button" class="ms-btn" data-ms="80"><span>80%</span><small>工业</small></button>
+          <button type="button" class="ms-btn" data-ms="100"><span>100%</span><small>现代</small></button>
+        </div>
+      </div>
+    </footer>
+
+    <p id="toast" class="toast" role="status" hidden></p>
+  </section>
+
+  <!-- Project binding & history slide-over drawer -->
+  <aside class="drawer" id="drawer" hidden aria-label="项目管理与说明">
+    <div class="drawer-head">
+      <div>
+        <h2>项目文明库</h2>
+        <p class="muted">100% 只读监听目录与图标副本 · 绝不改动真实文件</p>
+      </div>
+      <button id="btn-drawer-close" type="button">收起</button>
+    </div>
+
+    <div class="drawer-body">
+      <section class="d-card">
+        <h3>绑定新项目目录</h3>
+        <p class="muted">绑定空目录从 0% 原始露宿开始；随时可切回旧项目保留进度。</p>
+        <div class="bind-row">
+          <input id="bind-path" type="text" placeholder="例如 D:\project\homepage" autocomplete="off">
+          <button id="btn-bind-submit" type="button" class="cta-gold">绑定</button>
+        </div>
+        <div class="bind-quick">
+          <button id="btn-pick-native" type="button">打开系统文件夹选择器…</button>
+          <button id="btn-rescan" type="button">立即刷新扫描</button>
+        </div>
+      </section>
+
+      <section class="d-card">
+        <h3>已保存的项目文明</h3>
+        <ul id="project-list" class="proj-list"></ul>
+      </section>
+
+      <section class="d-card">
+        <h3>目录扫描详情（只读）</h3>
+        <p id="scan-detail" class="muted">尚未绑定项目。</p>
+      </section>
+
+      <section class="d-card">
+        <h3>文明日志</h3>
+        <ol id="log-list" class="log-list"></ol>
+      </section>
+    </div>
+  </aside>
+</div>
+</body>
+</html>
