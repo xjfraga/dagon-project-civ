@@ -58,5 +58,5 @@ python server.py --port 8788 --project D:\project\homepage
 python -B tests/test_acceptance.py
 ```
 
-## 开源协议
-MIT License
+## 协议
+保留所有权利（All rights reserved）。本仓库仅供预览体验，未经作者书面许可，不得复制、修改、分发或商用。
