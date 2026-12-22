@@ -59,4 +59,4 @@ python -B tests/test_acceptance.py
 ```
 
 ## 协议
-保留所有权利（All rights reserved）。本仓库仅供预览体验，未经作者书面许可，不得复制、修改、分发或商用。
+个人与非商业使用免费；禁止商用，商用须购买授权。详见 [LICENSE](LICENSE)。
