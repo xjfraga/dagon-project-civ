@@ -98,10 +98,7 @@ function render(s) {
     set("prompt-title", prompt.milestone === 100
       ? "项目差不多完成了，要确认交工进入 100% 现代社会吗？"
       : `今天完成了很多工作呢，项目进度有没有达到 ${prompt.milestone}%？`);
-    const samples = prompt.sample_names && prompt.sample_names.length
-      ? `（如 ${prompt.sample_names.join("、")}）`
-      : "";
-    set("prompt-desc", `检测到新增或更新了 ${prompt.changed_total} 个有效工程文件${samples}。点「确定」立即进化到「${prompt.era_name}」；点「取消」保持现状且不再重复催促。`);
+    set("prompt-desc", `项目净增 ${prompt.changed_total} 个有效文件。确认后进入「${prompt.era_name}」，取消后今天不再问。`);
     $("btn-prompt-confirm").textContent = prompt.milestone === 100 ? "确定交工，步入现代！" : `确定，进化到 ${prompt.milestone}%！`;
   }
 
@@ -267,13 +264,13 @@ $("btn-rescan").onclick = async () => {
 
 $("btn-prompt-confirm").onclick = async () => {
   if (!state || !state.prompt) return;
-  await apiPost("/api/prompt/respond", { action: "confirm", milestone: state.prompt.milestone });
+  await apiPost("/api/prompt/respond", { project_id: state.active_project.id, action: "confirm", milestone: state.prompt.milestone });
 };
 
 $("btn-prompt-cancel").onclick = async () => {
   if (!state || !state.prompt) return;
-  await apiPost("/api/prompt/respond", { action: "cancel", milestone: state.prompt.milestone });
-  showToast("已取消，保持当前时代，有下一批新进展再问你");
+  const ok = await apiPost("/api/prompt/respond", { project_id: state.active_project.id, action: "cancel", milestone: state.prompt.milestone });
+  if (ok) showToast("已取消，今天不再询问这个项目");
 };
 
 $("milestone-track").onclick = ev => {
@@ -297,7 +294,7 @@ $("btn-exit-preview").onclick = () => {
 $("btn-apply-preview").onclick = async () => {
   if (previewPercent === null || !state || !state.active_project) return;
   const target = previewPercent;
-  const ok = await apiPost("/api/progress/apply", { milestone: target, confirm_deliver: target === 100 });
+  const ok = await apiPost("/api/progress/apply", { project_id: state.active_project.id, milestone: target, confirm_deliver: target === 100 });
   if (ok) {
     previewPercent = null;
     render(ok.state);

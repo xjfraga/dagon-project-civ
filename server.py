@@ -4,6 +4,7 @@ Zero cloud APIs, zero external server, 100% local & read-only on user project di
 """
 
 import argparse
+from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import mimetypes
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit
 
 from desktop_icons import DesktopIconObserver
 from watcher import (
-    ERA_INFO, MILESTONES, MIN_CHANGES_TO_ASK, diff_snapshots, next_milestone, scan_project_dir,
+    ERA_INFO, MILESTONES, MIN_CHANGES_TO_ASK, next_milestone, scan_project_dir,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -36,8 +37,7 @@ class CivStore:
                 progress INTEGER NOT NULL DEFAULT 0,
                 delivered INTEGER NOT NULL DEFAULT 0,
                 active INTEGER NOT NULL DEFAULT 0,
-                baseline_files TEXT NOT NULL DEFAULT '{}',
-                dismissed_fingerprint TEXT NOT NULL DEFAULT '',
+                baseline_count INTEGER NOT NULL DEFAULT 0,
                 last_valid_files INTEGER NOT NULL DEFAULT 0,
                 last_ignored_skipped INTEGER NOT NULL DEFAULT 0,
                 last_empty_skipped INTEGER NOT NULL DEFAULT 0,
@@ -52,7 +52,18 @@ class CivStore:
                 created_at REAL NOT NULL
             );
         """)
-        self.db.commit()
+        # Older builds stored a full map of relative paths. Keep only its count.
+        if "baseline_count" not in {r["name"] for r in self.db.execute("PRAGMA table_info(projects)")}:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute("ALTER TABLE projects ADD COLUMN baseline_count INTEGER NOT NULL DEFAULT 0")
+                for row in self.db.execute("SELECT id, baseline_files FROM projects").fetchall():
+                    count = len(json.loads(row["baseline_files"] or "{}"))
+                    # The previous scanner truncated at 4000. Rebaseline these on first full scan.
+                    self.db.execute(
+                        "UPDATE projects SET baseline_count=?, baseline_files='{}', dismissed_fingerprint='' WHERE id=?",
+                        (-1 if count >= 4000 else count, row["id"]),
+                    )
         self.last_scan_cache = {}
 
     def _log(self, project_id: int, kind: str, text: str):
@@ -75,6 +86,8 @@ class CivStore:
         return dict(row) if row else None
 
     def bind_project(self, raw_path: str) -> dict:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("请先选择项目目录。")
         target = Path(raw_path).expanduser().resolve()
         if not target.exists() or not target.is_dir():
             raise ValueError(f"目录不存在或不是文件夹：{target}")
@@ -89,20 +102,22 @@ class CivStore:
                 self._log(pid, "switch", f"切换回项目「{existing['name']}」，恢复至 {existing['progress']}%（{ERA_INFO[existing['progress']]['name']}）。")
             else:
                 scan = scan_project_dir(norm)
+                if not scan["exists"]:
+                    raise ValueError("无法读取该目录。")
                 name = target.name or norm
                 cur = self.db.execute(
                     """INSERT INTO projects
-                    (name, path, progress, delivered, active, baseline_files, dismissed_fingerprint,
+                    (name, path, progress, delivered, active, baseline_count,
                      last_valid_files, last_ignored_skipped, last_empty_skipped, created_at, updated_at)
-                    VALUES (?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, 0, 0, 1, ?, ?, ?, ?, ?, ?)""",
                     (
-                        name, norm, json.dumps(scan["files"], ensure_ascii=False), "",
+                        name, norm, scan["valid_files"],
                         scan["valid_files"], scan["ignored_skipped"], scan["empty_skipped"], now, now,
                     ),
                 )
                 pid = cur.lastrowid
                 self._log(pid, "bind", f"绑定新项目「{name}」，三人从原始露宿（0%）起步。")
-        self.last_scan_cache.pop(pid, None)
+        self.last_scan_cache.clear()
         return self.active_project()
 
     def switch_project(self, project_id: int) -> dict:
@@ -128,73 +143,66 @@ class CivStore:
         else:
             scan = scan_project_dir(proj["path"])
             self.last_scan_cache[pid] = {"at": now, "scan": scan}
-            with self.db:
-                self.db.execute(
-                    "UPDATE projects SET last_valid_files=?, last_ignored_skipped=?, last_empty_skipped=? WHERE id=?",
-                    (scan["valid_files"], scan["ignored_skipped"], scan["empty_skipped"], pid),
-                )
+            stats = (scan["valid_files"], scan["ignored_skipped"], scan["empty_skipped"])
+            if scan["exists"] and (proj["baseline_count"] < 0 or stats != (
+                proj["last_valid_files"], proj["last_ignored_skipped"], proj["last_empty_skipped"]
+            )):
+                if proj["baseline_count"] < 0:
+                    proj["baseline_count"] = scan["valid_files"]
+                with self.db:
+                    self.db.execute(
+                        "UPDATE projects SET last_valid_files=?, last_ignored_skipped=?, last_empty_skipped=?, "
+                        "baseline_count=? WHERE id=?", (*stats, proj["baseline_count"], pid),
+                    )
 
-        baseline = json.loads(proj["baseline_files"] or "{}")
-        diff = diff_snapshots(baseline, scan["files"])
+        growth = max(0, scan["valid_files"] - proj["baseline_count"])
+        diff = {"changed_total": growth, "added": growth, "modified": 0, "sample_names": []}
         nxt = next_milestone(proj["progress"])
         prompt = None
         if (
             nxt is not None
             and not proj["delivered"]
             and scan["exists"]
-            and diff["changed_total"] >= MIN_CHANGES_TO_ASK
-            and scan["fingerprint"] != proj["dismissed_fingerprint"]
+            and growth >= MIN_CHANGES_TO_ASK
+            and not self._cancelled_today(pid)
         ):
             prompt = {
                 "milestone": nxt,
                 "era_name": ERA_INFO[nxt]["name"],
-                "changed_total": diff["changed_total"],
-                "added": diff["added"],
-                "modified": diff["modified"],
-                "sample_names": diff["sample_names"],
+                **diff,
                 "question": (
-                    f"今天完成了不少工作（新增/更新 {diff['changed_total']} 个有效文件），"
+                    f"今天完成了不少工作（净增 {growth} 个有效文件），"
                     f"项目进度有没有达到 {nxt}%（{ERA_INFO[nxt]['name']}）？"
                 ),
             }
         return {"project": proj, "scan": scan, "diff": diff, "prompt": prompt}
+
+    def _cancelled_today(self, pid):
+        row = self.db.execute(
+            "SELECT created_at FROM logs WHERE project_id=? AND kind='cancel' ORDER BY id DESC LIMIT 1",
+            (pid,),
+        ).fetchone()
+        return bool(row and date.fromtimestamp(row["created_at"]) == date.fromtimestamp(time.time()))
 
     def respond_prompt(self, action: str, milestone: int):
         ev = self.evaluate_active(force_scan=True)
         proj = ev["project"]
         if not proj:
             raise ValueError("尚未绑定任何项目目录。")
+        if not ev["prompt"] or type(milestone) is not int or milestone != ev["prompt"]["milestone"]:
+            raise ValueError("进度提示已失效，请刷新后再确认。")
         pid = proj["id"]
-        scan = ev["scan"]
-        now = time.time()
-
         if action == "cancel":
-            # Cancel keeps current era, updates baseline & dismissed fingerprint so it won't nag on same files!
             with self.db:
                 self.db.execute(
-                    "UPDATE projects SET baseline_files=?, dismissed_fingerprint=?, updated_at=? WHERE id=?",
-                    (json.dumps(scan["files"], ensure_ascii=False), scan["fingerprint"], now, pid),
+                    "UPDATE projects SET baseline_count=?, updated_at=? WHERE id=?",
+                    (ev["scan"]["valid_files"], time.time(), pid),
                 )
-                self._log(pid, "cancel", f"暂不升级，保持在 {proj['progress']}%（{ERA_INFO[proj['progress']]['name']}），等下一批进展再问。")
+                self._log(pid, "cancel", f"保持在 {proj['progress']}%，今天不再询问这个项目。")
             return self.active_project()
 
         if action == "confirm":
-            if milestone not in MILESTONES or milestone <= proj["progress"]:
-                raise ValueError("目标进度档位无效或已达成。")
-            delivered = 1 if milestone == 100 else 0
-            with self.db:
-                self.db.execute(
-                    """UPDATE projects SET progress=?, delivered=?, baseline_files=?,
-                       dismissed_fingerprint='', updated_at=? WHERE id=?""",
-                    (milestone, delivered, json.dumps(scan["files"], ensure_ascii=False), now, pid),
-                )
-                msg = (
-                    f"确认交工！项目达成 100%，三人步入现代社会并永久定格。"
-                    if delivered
-                    else f"确认项目进度达到 {milestone}%，营地进化至「{ERA_INFO[milestone]['name']}」！"
-                )
-                self._log(pid, "evolve", msg)
-            return self.active_project()
+            return self._advance(ev, milestone)
 
         raise ValueError("未知操作。")
 
@@ -203,28 +211,32 @@ class CivStore:
         proj = ev["project"]
         if not proj:
             raise ValueError("尚未绑定任何项目目录。")
-        if milestone not in MILESTONES:
+        if type(milestone) is not int or milestone not in MILESTONES:
             raise ValueError("无效的进度档位。")
         if milestone < proj["progress"]:
             raise ValueError("文明只进不退；若要重新从石器开始，请绑定新的项目目录。")
-        if milestone == 100 and not confirm_deliver:
+        if milestone == 100 and confirm_deliver is not True:
             raise ValueError("进入 100% 现代社会需要明确确认交工。")
         if milestone == proj["progress"]:
             return proj
-        pid = proj["id"]
+        return self._advance(ev, milestone)
+
+    def _advance(self, ev, milestone):
+        pid = ev["project"]["id"]
         scan = ev["scan"]
+        if not scan["exists"]:
+            raise ValueError("项目目录暂不可用，进度已保留。")
         now = time.time()
         delivered = 1 if milestone == 100 else 0
         with self.db:
             self.db.execute(
-                """UPDATE projects SET progress=?, delivered=?, baseline_files=?,
-                   dismissed_fingerprint='', updated_at=? WHERE id=?""",
-                (milestone, delivered, json.dumps(scan["files"], ensure_ascii=False), now, pid),
+                "UPDATE projects SET progress=?, delivered=?, baseline_count=?, updated_at=? WHERE id=?",
+                (milestone, delivered, scan["valid_files"], now, pid),
             )
             msg = (
-                "手动确认交工（100%），三人定格在现代社会继续生活。"
+                "确认交工（100%），三人在现代社会继续生活。"
                 if delivered
-                else f"手动应用进度至 {milestone}%，营地进化至「{ERA_INFO[milestone]['name']}」。"
+                else f"确认进度达到 {milestone}%，营地进化至「{ERA_INFO[milestone]['name']}」。"
             )
             self._log(pid, "evolve", msg)
         return self.active_project()
@@ -299,10 +311,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
     def _read_json(self):
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("需要 JSON 请求。")
         size = int(self.headers.get("Content-Length", "0"))
         if size <= 0 or size > 16384:
-            return {}
-        return json.loads(self.rfile.read(size).decode("utf-8"))
+            raise ValueError("请求长度无效。")
+        payload = json.loads(self.rfile.read(size).decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("请求格式无效。")
+        return payload
 
     def do_GET(self):
         parsed = urlsplit(self.path)
@@ -318,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "Forbidden"}, 403)
             return
         target = (WEB / rel).resolve()
-        if not str(target).startswith(str(WEB.resolve())) or not target.is_file():
+        if not target.is_relative_to(WEB.resolve()) or not target.is_file():
             self._json({"error": "Not found"}, 404)
             return
         mime, _ = mimetypes.guess_type(str(target))
@@ -332,11 +349,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             payload = self._read_json()
+            if path in ("/api/prompt/respond", "/api/progress/apply") and "project_id" in payload:
+                active = self.server.store.active_project()
+                if not active or active["id"] != payload["project_id"]:
+                    raise ValueError("活动项目已切换，请刷新后重试。")
             if path == "/api/bind":
-                raw = payload.get("path", "").strip()
-                if not raw:
-                    raise ValueError("请输入或选择一个项目目录路径。")
-                self.server.store.bind_project(raw)
+                self.server.store.bind_project(payload.get("path"))
             elif path == "/api/pick-folder":
                 chosen = pick_folder_dialog()
                 if chosen:
@@ -344,13 +362,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "chosen": chosen, "state": self.server.store.snapshot(self.server.icons, force_scan=True)})
                 return
             elif path == "/api/switch":
-                self.server.store.switch_project(int(payload.get("id")))
+                if type(payload.get("id")) is not int:
+                    raise ValueError("项目编号无效。")
+                self.server.store.switch_project(payload["id"])
             elif path == "/api/prompt/respond":
-                self.server.store.respond_prompt(payload.get("action"), int(payload.get("milestone", 0)))
+                self.server.store.respond_prompt(payload.get("action"), payload.get("milestone"))
             elif path == "/api/progress/apply":
                 self.server.store.apply_milestone(
-                    int(payload.get("milestone", 0)),
-                    confirm_deliver=bool(payload.get("confirm_deliver", False)),
+                    payload.get("milestone"),
+                    confirm_deliver=payload.get("confirm_deliver", False),
                 )
             elif path == "/api/rescan":
                 self._json(self.server.store.snapshot(self.server.icons, force_scan=True))
